@@ -146,19 +146,27 @@ ID_SETTINGS = 5
 ID_SEP2 = 6
 ID_ABOUT = 7
 ID_QUIT = 8
-# Stable width guide for the two primary quota signals.
-LABEL_GUIDE = " A 100%  ·  G ~100%"
+# Stable width guide for A, C, and G. Stale values keep the tilde.
+LABEL_GUIDE = " A ~100%  ·  C 100%  ·  G ~100%"
 
 
-def panel_label(api, gpt=None, gpt_stale: bool = False) -> str:
-    """Top bar text: Cursor API and Codex weekly quota.
+def _marked_pct(value, stale: bool = False) -> str:
+    text = fmt_pct(value)
+    if stale and text != "—":
+        return f"~{text}"
+    return text
+
+
+def panel_label(antigravity, cursor=None, gpt=None, agy_stale: bool = False, gpt_stale: bool = False) -> str:
+    """Top bar text: A Antigravity, C Cursor API, and G GPT.
 
     The leading space keeps the figures off the app icon.
     """
-    gpt_txt = fmt_pct(gpt)
-    if gpt_stale and gpt_txt != "—":
-        gpt_txt = f"~{gpt_txt}"
-    return f" A {fmt_pct(api)}  ·  G {gpt_txt}"
+    return (
+        f" A {_marked_pct(antigravity, agy_stale)}"
+        f"  ·  C {_marked_pct(cursor)}"
+        f"  ·  G {_marked_pct(gpt, gpt_stale)}"
+    )
 
 
 def _icon_theme_path() -> str:
@@ -210,7 +218,7 @@ class PanelIndicator:
         self._watch_ids: list[int] = []
         self._registered = False
         self._status = "Passive"
-        self._label = panel_label(None, None)
+        self._label = panel_label(None, None, None)
         self._tone = "ok"
         self._revision = 1
         self._icon_theme = _icon_theme_path()
@@ -254,9 +262,15 @@ class PanelIndicator:
         self._emit_props({"Status": GLib.Variant("s", self._status)})
 
     def set_figures(
-        self, api, gpt=None, tone: str = "ok", gpt_stale: bool = False
+        self,
+        antigravity,
+        cursor=None,
+        gpt=None,
+        tone: str = "ok",
+        agy_stale: bool = False,
+        gpt_stale: bool = False,
     ) -> None:
-        label = panel_label(api, gpt, gpt_stale)
+        label = panel_label(antigravity, cursor, gpt, agy_stale, gpt_stale)
         tone_changed = tone != self._tone
         if label == self._label and not tone_changed:
             return

@@ -1,17 +1,12 @@
 #!/usr/bin/env node
 const assert = require('assert');
+
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
-
-const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentbudget-test-'));
-process.env.AGENTBUDGET_STATE_DIR = stateDir;
-
 const { parseUsagePayload } = require('../lib/gptApi');
+const { parseAntigravityQuota } = require('../lib/antigravityApi');
 const { toPublicSnapshot } = require('../lib/compute');
 const { redactPrivate } = require('../lib/privacy');
-const { computeTodayUsage, isAutoModel } = require('../lib/usageDetails');
-const { recordGptSample, readGptToday } = require('../lib/gptLedger');
 
 const legacy = parseUsagePayload({
   plan_type: 'pro',
@@ -49,62 +44,37 @@ assert.strictEqual(official.plan, 'Pro');
 assert.strictEqual(official.source, 'codex-app-server');
 assert.strictEqual(official.windows.length, 3);
 
-// Today's events split into the two Cursor pools.
-assert.strictEqual(isAutoModel('cursor-grok-4.6-xhigh-fast'), true);
-assert.strictEqual(isAutoModel('claude-opus-5'), false);
-const today = computeTodayUsage(
-  [
-    { model: 'claude-opus-5', chargedCents: 120 },
-    { model: 'gpt-5.6-sol-high', chargedCents: 80 },
-    { model: 'composer-2.5', chargedCents: 300 },
-    { model: 'claude-opus-5', chargedCents: 999, kind: 'USAGE_EVENT_KIND_ERRORED_NOT_CHARGED' },
+const agy = parseAntigravityQuota({
+  groups: [
+    {
+      displayName: 'Gemini Models',
+      buckets: [
+        { bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.25, resetTime: '2026-12-08T06:03:44Z' },
+        { bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.1, resetTime: '2026-12-04T06:29:16Z' },
+        { bucketId: 'gemini-argon-wtu-weekly', window: 'weekly', remainingFraction: 0.5, resetTime: '2026-12-08T06:03:44Z' },
+      ],
+    },
+    {
+      displayName: 'Claude and GPT models',
+      buckets: [
+        { bucketId: '3p-weekly', window: 'weekly', remainingFraction: 0.1 },
+      ],
+    },
   ],
-  undefined,
-  25_000,
-  300_000,
-);
-assert.strictEqual(today.api.usedCents, 200);
-assert.strictEqual(today.api.events, 2);
-assert.strictEqual(today.api.percentOfPool, 0.8);
-assert.strictEqual(today.auto.usedCents, 300);
-assert.strictEqual(today.auto.events, 1);
-assert.strictEqual(today.auto.percentOfPool, 0.1);
-
-// Codex daily ledger: only positive steps count, and a rolled window restarts.
-const day = '2026-09-15T01:00:00.000Z';
-const t0 = Date.parse(day);
-let ledger = recordGptSample({ windowKey: day, percent: 37, resetAt: 'A', nowMs: t0 });
-assert.strictEqual(ledger.percent, 0);
-assert.strictEqual(ledger.partial, true, 'a fresh baseline can only be a lower bound');
-ledger = recordGptSample({ windowKey: day, percent: 39, resetAt: 'A', nowMs: t0 + 60_000 });
-assert.strictEqual(ledger.percent, 2);
-ledger = recordGptSample({ windowKey: day, percent: 38, resetAt: 'A', nowMs: t0 + 120_000 });
-assert.strictEqual(ledger.percent, 2, 'a decrease without a reset is not consumption');
-ledger = recordGptSample({ windowKey: day, percent: 3, resetAt: 'B', nowMs: t0 + 180_000 });
-assert.strictEqual(ledger.percent, 5, 'a rolled weekly window counts the new reading');
-assert.strictEqual(readGptToday(day).percent, 5);
-assert.strictEqual(readGptToday('2026-09-16T01:00:00.000Z').percent, null);
-
-// Crossing 9:00 while sampling keeps the baseline, so the new day is exact.
-const nextDay = '2026-09-16T01:00:00.000Z';
-ledger = recordGptSample({ windowKey: nextDay, percent: 4, resetAt: 'B', nowMs: t0 + 240_000 });
-assert.strictEqual(ledger.percent, 1);
-assert.strictEqual(ledger.partial, false);
-
-// A lapse longer than the continuity window cannot claim an exact day.
-ledger = recordGptSample({
-  windowKey: '2026-09-17T01:00:00.000Z',
-  percent: 9,
-  resetAt: 'B',
-  nowMs: t0 + 3 * 3600_000,
 });
-assert.strictEqual(ledger.percent, 0);
-assert.strictEqual(ledger.partial, true);
-
-const ledgerFile = path.join(stateDir, 'codex-daily.json');
-assert.strictEqual(fs.statSync(ledgerFile).mode & 0o777, 0o600);
-const ledgerText = fs.readFileSync(ledgerFile, 'utf8');
-assert(!/token|email|account/i.test(ledgerText), 'the ledger holds percentages only');
+assert.strictEqual(agy.percent, 75);
+assert.strictEqual(agy.resetAt, '2026-12-08T06:03:44Z');
+const partnerOnly = parseAntigravityQuota({
+  groups: [{
+    displayName: 'Claude and GPT models',
+    buckets: [{ bucketId: '3p-weekly', window: 'weekly', remainingFraction: 0.2, resetTime: '2026-12-09T00:00:00Z' }],
+  }],
+});
+assert.strictEqual(partnerOnly.percent, 80);
+assert.strictEqual(parseAntigravityQuota({ groups: [] }), null);
+const agySource = fs.readFileSync(path.join(__dirname, '../lib/antigravityApi.js'), 'utf8');
+assert.strictEqual(agySource.includes(`${'GOC'}${'SPX'}-`), false);
+assert.strictEqual(/[0-9]{6,}-[a-z0-9]{10,}\.apps\.googleusercontent\.com/.test(agySource), false);
 
 const redacted = redactPrivate({
   nested: { email: 'private@example.com', accessToken: 'secret' },
@@ -117,8 +87,19 @@ assert.strictEqual(redacted.text, '<redacted>');
 const fetchedAt = '2026-09-07T01:00:00.000Z';
 const publicJson = JSON.stringify(toPublicSnapshot({
   error: null,
+  apiPercent: 12,
   membershipType: 'ultra',
-  todayUsage: today,
+  summary: { autoPercentUsed: 34, billingCycleEnd: '2026-11-03T00:00:00.000Z' },
+  agy: {
+    ok: true,
+    percent: 77.2,
+    transient: false,
+    stale: false,
+    fetchedAt,
+    resetAt: '2026-12-08T06:03:44Z',
+    project: 'must-not-appear',
+    accessToken: 'must-not-appear',
+  },
   gpt: {
     ok: true,
     percent: 1,
@@ -131,22 +112,29 @@ const publicJson = JSON.stringify(toPublicSnapshot({
     accountId: 'must-not-appear',
     windows: legacy.windows,
   },
+  todayUsage: { api: { usedCents: 200 } },
   gptToday: { percent: 2, partial: false },
 }));
 assert(!publicJson.includes('must-not-appear'));
 assert(!publicJson.includes('accessToken'));
 assert(!publicJson.includes('accountId'));
 assert(!publicJson.includes('membershipType'));
+assert(!publicJson.includes('today'));
+assert(!publicJson.includes('cycleStart'));
+assert(!publicJson.includes('gptCycle'));
 const publicData = JSON.parse(publicJson);
+assert.strictEqual(publicData.apiPercent, 12);
+assert.strictEqual(Object.prototype.hasOwnProperty.call(publicData, 'autoPercent'), false);
+assert.strictEqual(publicData.agyPercent, 77.2);
+assert.strictEqual(publicData.agyResetAt, '2026-12-08T06:03:44Z');
+assert.strictEqual(publicData.cycleEnd, '2026-11-03T00:00:00.000Z');
 assert.strictEqual(publicData.gptFetchedAt, fetchedAt);
+assert.strictEqual(publicData.gptPercent, 1);
 assert.strictEqual(publicData.gptStale, false);
-assert.strictEqual(publicData.gptCycleEnd, '2026-10-07T01:31:51+00:00');
-assert.strictEqual(publicData.todayApiCents, 200);
-assert.strictEqual(publicData.todayAutoEvents, 1);
-assert.strictEqual(publicData.gptTodayPercent, 2);
-assert.strictEqual(publicData.gptTodayPartial, false);
+assert.strictEqual(Object.prototype.hasOwnProperty.call(publicData, 'todayApiCents'), false);
+assert.strictEqual(Object.prototype.hasOwnProperty.call(publicData, 'gptTodayPercent'), false);
+assert.strictEqual(Object.prototype.hasOwnProperty.call(publicData, 'gptCycleEnd'), false);
 
-fs.rmSync(stateDir, { recursive: true, force: true });
 console.log('All tests passed.');
 
 // Cycle regressions: epochs, atomic merges, stale fallbacks, and calendar renewal.

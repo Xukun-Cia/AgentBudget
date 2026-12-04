@@ -1,4 +1,4 @@
-"""AgentBudget — a local day-ledger for Cursor and Codex agent spend."""
+"""AgentBudget — a local quota monitor for Cursor API, Antigravity, and GPT."""
 
-__version__ = "2.1.0"
+__version__ = "2.3.0"
 __app_name__ = "AgentBudget"

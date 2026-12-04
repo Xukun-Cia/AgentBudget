@@ -11,11 +11,9 @@ CONFIG_DIR = Path.home() / ".config" / "agentbudget"
 CONFIG_PATH = CONFIG_DIR / "config.json"
 LEGACY_CONFIG_PATH = Path.home() / ".config" / "cursorbudget" / "config.json"
 
-# Logical design sizes. The default card stays deliberately compact; secondary
-# accounting details are revealed in place on demand.
+# Logical design size. Three meters share one card: Antigravity, Cursor API, then GPT.
 BASE_W = 380
-BASE_H = 430
-DETAIL_H = 660
+BASE_H = 524
 
 DISPLAY_MODES = ("window", "panel")
 DISPLAY_MODE_LABELS = {
@@ -35,7 +33,7 @@ THEME_PRESETS = {
     "dark": "曜石",
 }
 
-# paper, ink, ink_soft, rule, ochre, cinnabar, moss
+# paper, ink, ink_soft, rule, brass, cinnabar, amber
 ThemeColors = Tuple[Tuple[float, float, float], ...]
 
 THEMES: Dict[str, ThemeColors] = {
@@ -44,9 +42,9 @@ THEMES: Dict[str, ThemeColors] = {
         (0.105, 0.100, 0.090),  # charcoal
         (0.405, 0.390, 0.355),
         (0.820, 0.800, 0.755),
-        (0.595, 0.435, 0.205),  # restrained brass
-        (0.650, 0.255, 0.210),  # muted alert
-        (0.595, 0.435, 0.205),  # one-accent system
+        (0.595, 0.435, 0.205),  # brass, within budget
+        (0.650, 0.255, 0.210),  # cinnabar, critical
+        (0.840, 0.480, 0.120),  # amber, warning
     ),
     "dark": (
         (0.075, 0.073, 0.068),  # warm graphite
@@ -55,7 +53,7 @@ THEMES: Dict[str, ThemeColors] = {
         (0.235, 0.225, 0.205),
         (0.805, 0.610, 0.305),
         (0.825, 0.390, 0.320),
-        (0.805, 0.610, 0.305),
+        (0.960, 0.680, 0.220),
     ),
 }
 
@@ -79,8 +77,12 @@ class Settings:
     theme: str = DEFAULT_THEME
     always_on_top: bool = True
     display_mode: str = DEFAULT_DISPLAY_MODE
-    warning_threshold: float = DEFAULT_WARNING
-    critical_threshold: float = DEFAULT_CRITICAL
+    cursor_warning: float = DEFAULT_WARNING
+    cursor_critical: float = DEFAULT_CRITICAL
+    antigravity_warning: float = DEFAULT_WARNING
+    antigravity_critical: float = DEFAULT_CRITICAL
+    gpt_warning: float = DEFAULT_WARNING
+    gpt_critical: float = DEFAULT_CRITICAL
 
     def clamp(self) -> "Settings":
         if self.size_preset not in SIZE_PRESETS:
@@ -91,10 +93,17 @@ class Settings:
             self.display_mode = DEFAULT_DISPLAY_MODE
         self.ui_scale = max(SCALE_MIN, min(SCALE_MAX, float(self.ui_scale)))
         self.refresh_sec = max(REFRESH_MIN, min(REFRESH_MAX, float(self.refresh_sec)))
-        self.warning_threshold = max(0.0, min(100.0, float(self.warning_threshold)))
-        self.critical_threshold = max(0.0, min(100.0, float(self.critical_threshold)))
-        if self.critical_threshold < self.warning_threshold:
-            self.critical_threshold = self.warning_threshold
+        for warn_name, crit_name in (
+            ("cursor_warning", "cursor_critical"),
+            ("antigravity_warning", "antigravity_critical"),
+            ("gpt_warning", "gpt_critical"),
+        ):
+            warn = max(0.0, min(100.0, float(getattr(self, warn_name))))
+            crit = max(0.0, min(100.0, float(getattr(self, crit_name))))
+            if crit < warn:
+                crit = warn
+            setattr(self, warn_name, warn)
+            setattr(self, crit_name, crit)
         return self
 
     @property
@@ -107,7 +116,7 @@ class Settings:
 
     def window_size(self, logical_height: int = BASE_H) -> Tuple[int, int]:
         s = self.pixel_scale
-        return max(240, int(round(BASE_W * s))), max(360, int(round(logical_height * s)))
+        return max(1, int(round(BASE_W * s))), max(1, int(round(logical_height * s)))
 
     @property
     def refresh_ms(self) -> int:
@@ -132,6 +141,33 @@ def _migrate_legacy_config() -> None:
         pass
 
 
+def _num(data: dict, key: str, fallback: float) -> float:
+    try:
+        return float(data[key]) if key in data else float(fallback)
+    except (TypeError, ValueError):
+        return float(fallback)
+
+
+def settings_from_mapping(data: dict) -> Settings:
+    """Build settings, copying a shared legacy threshold onto each meter."""
+    legacy_warn = _num(data, "warning_threshold", DEFAULT_WARNING)
+    legacy_crit = _num(data, "critical_threshold", DEFAULT_CRITICAL)
+    return Settings(
+        size_preset=str(data.get("size_preset", DEFAULT_SIZE)),
+        ui_scale=_num(data, "ui_scale", DEFAULT_SCALE),
+        refresh_sec=_num(data, "refresh_sec", DEFAULT_REFRESH_SEC),
+        theme=str(data.get("theme", DEFAULT_THEME)),
+        always_on_top=bool(data.get("always_on_top", True)),
+        display_mode=str(data.get("display_mode", DEFAULT_DISPLAY_MODE)),
+        cursor_warning=_num(data, "cursor_warning", legacy_warn),
+        cursor_critical=_num(data, "cursor_critical", legacy_crit),
+        antigravity_warning=_num(data, "antigravity_warning", _num(data, "grok_warning", legacy_warn)),
+        antigravity_critical=_num(data, "antigravity_critical", _num(data, "grok_critical", legacy_crit)),
+        gpt_warning=_num(data, "gpt_warning", _num(data, "codex_warning", legacy_warn)),
+        gpt_critical=_num(data, "gpt_critical", _num(data, "codex_critical", legacy_crit)),
+    ).clamp()
+
+
 def load_settings() -> Settings:
     _migrate_legacy_config()
     if not CONFIG_PATH.is_file():
@@ -143,16 +179,9 @@ def load_settings() -> Settings:
         pass
     try:
         data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-        return Settings(
-            size_preset=str(data.get("size_preset", DEFAULT_SIZE)),
-            ui_scale=float(data.get("ui_scale", DEFAULT_SCALE)),
-            refresh_sec=float(data.get("refresh_sec", DEFAULT_REFRESH_SEC)),
-            theme=str(data.get("theme", DEFAULT_THEME)),
-            always_on_top=bool(data.get("always_on_top", True)),
-            display_mode=str(data.get("display_mode", DEFAULT_DISPLAY_MODE)),
-            warning_threshold=float(data.get("warning_threshold", DEFAULT_WARNING)),
-            critical_threshold=float(data.get("critical_threshold", DEFAULT_CRITICAL)),
-        ).clamp()
+        if not isinstance(data, dict):
+            return Settings().clamp()
+        return settings_from_mapping(data)
     except (OSError, ValueError, TypeError, json.JSONDecodeError):
         return Settings().clamp()
 

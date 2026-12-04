@@ -1,4 +1,4 @@
-"""AgentBudget day-ledger: floating window or GNOME top-bar figures."""
+"""AgentBudget: floating window or GNOME top-bar quota figures."""
 
 from __future__ import annotations
 
@@ -15,14 +15,12 @@ gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, GLib, Gtk  # noqa: E402
 
 from . import __app_name__, __version__
-from .fetch import Snapshot, fetch_snapshot, preserve_last_good_gpt
-from .fmt import fmt_pct, fmt_pct_fine, fmt_usd, fmt_when
-from .icon import paint_mark
+from .fetch import Snapshot, fetch_snapshot, preserve_last_good_agy, preserve_last_good_gpt
+from .fmt import fmt_pct, fmt_when
 from .indicator import PanelIndicator
 from .settings import (
     BASE_H,
     BASE_W,
-    DETAIL_H,
     DISPLAY_MODE_LABELS,
     DISPLAY_MODES,
     REFRESH_MAX,
@@ -99,41 +97,17 @@ def _usage_tone(percent: Optional[float], warning: float, critical: float) -> st
     return "ok"
 
 
-def _cursor_today(
-    percent: Optional[float],
-    cents: Optional[float],
-    events: Optional[int],
-    truncated: bool,
-) -> str:
-    """Today's spend in one Cursor pool: share of the pool, dollars, events."""
-    parts = []
-    if percent is not None:
-        parts.append(fmt_pct_fine(percent))
-    if cents is not None:
-        parts.append(fmt_usd(cents))
-    if not parts:
-        return "—"
-    if events is not None:
-        parts.append(f"{events} 笔")
-    if truncated:
-        parts.append("未拉全")
-    return " · ".join(parts)
+def _worse_tone(*tones: str) -> str:
+    rank = {"ok": 0, "warn": 1, "critical": 2}
+    return max(tones, key=lambda tone: rank.get(tone, 0))
 
 
-def _codex_today(snap: Snapshot) -> str:
-    """Codex has no per-day figure upstream, only what this machine sampled."""
-    percent = snap.gpt_today_percent
-    if percent is None:
-        return "—"
-    if snap.gpt_today_partial:
-        return "—" if percent <= 0 else f"≥{fmt_pct(percent)}"
-    return fmt_pct(percent)
-
-
-def _cycle_text(start: Optional[str], end: Optional[str]) -> str:
-    if not start and not end:
-        return "—"
-    return f"{fmt_when(start)} → {fmt_when(end)}"
+def _tone_color(tone: str, accent, warn, alert):
+    if tone == "critical":
+        return alert
+    if tone == "warn":
+        return warn
+    return accent
 
 
 class SettingsDialog(Gtk.Dialog):
@@ -199,30 +173,31 @@ class SettingsDialog(Gtk.Dialog):
         self.theme_combo.set_active_id(settings.theme)
         grid.attach(self.theme_combo, 1, 3, 1, 1)
 
-        grid.attach(Gtk.Label(label="警告阈值", xalign=0), 0, 4, 1, 1)
-        self.warn_adj = Gtk.Adjustment(
-            value=settings.warning_threshold, lower=0, upper=100,
-            step_increment=1, page_increment=5,
-        )
-        self.warn_spin = Gtk.SpinButton(adjustment=self.warn_adj, digits=0)
-        grid.attach(self.warn_spin, 1, 4, 1, 1)
-
-        grid.attach(Gtk.Label(label="严重阈值", xalign=0), 0, 5, 1, 1)
-        self.crit_adj = Gtk.Adjustment(
-            value=settings.critical_threshold, lower=0, upper=100,
-            step_increment=1, page_increment=5,
-        )
-        self.crit_spin = Gtk.SpinButton(adjustment=self.crit_adj, digits=0)
-        grid.attach(self.crit_spin, 1, 5, 1, 1)
+        self.agy_warn = self._percent_spin(grid, 4, "Antigravity 警告", settings.antigravity_warning)
+        self.agy_crit = self._percent_spin(grid, 5, "Antigravity 严重", settings.antigravity_critical)
+        self.cursor_warn = self._percent_spin(grid, 6, "Cursor API 警告", settings.cursor_warning)
+        self.cursor_crit = self._percent_spin(grid, 7, "Cursor API 严重", settings.cursor_critical)
+        self.gpt_warn = self._percent_spin(grid, 8, "GPT 警告", settings.gpt_warning)
+        self.gpt_crit = self._percent_spin(grid, 9, "GPT 严重", settings.gpt_critical)
 
         hint = Gtk.Label(
-            label="顶栏与主界面显示 A / G；展开查看 C 与订阅周期。",
+            label="琥珀色为警告，红色为严重。顶栏显示 A、C、G。默认每 60 秒读一次额度。",
             xalign=0,
         )
         hint.set_line_wrap(True)
         hint.get_style_context().add_class("dim-label")
         box.add(hint)
         self.show_all()
+
+    def _percent_spin(self, grid: Gtk.Grid, row: int, label: str, value: float) -> Gtk.SpinButton:
+        grid.attach(Gtk.Label(label=label, xalign=0), 0, row, 1, 1)
+        adj = Gtk.Adjustment(
+            value=value, lower=0, upper=100, step_increment=1, page_increment=5,
+        )
+        spin = Gtk.SpinButton(adjustment=adj, digits=0)
+        spin.set_width_chars(4)
+        grid.attach(spin, 1, row, 1, 1)
+        return spin
 
     def _on_scale_changed(self, adj: Gtk.Adjustment) -> None:
         self.scale_label.set_text(f"{adj.get_value() * 100:.0f}%")
@@ -237,8 +212,12 @@ class SettingsDialog(Gtk.Dialog):
             theme=theme,
             always_on_top=base.always_on_top,
             display_mode=base.display_mode,
-            warning_threshold=self.warn_spin.get_value(),
-            critical_threshold=self.crit_spin.get_value(),
+            cursor_warning=self.cursor_warn.get_value(),
+            cursor_critical=self.cursor_crit.get_value(),
+            antigravity_warning=self.agy_warn.get_value(),
+            antigravity_critical=self.agy_crit.get_value(),
+            gpt_warning=self.gpt_warn.get_value(),
+            gpt_critical=self.gpt_crit.get_value(),
         ).clamp()
 
 
@@ -284,7 +263,6 @@ class LedgerWindow(Gtk.Window):
     def __init__(self, app: "LedgerApp") -> None:
         super().__init__(title=__app_name__)
         self.app = app
-        self.details_expanded = False
         self._hover = None
         win_w, win_h = app.settings.window_size()
 
@@ -349,12 +327,7 @@ class LedgerWindow(Gtk.Window):
 
     @property
     def logical_height(self) -> int:
-        return DETAIL_H if self.details_expanded else BASE_H
-
-    def toggle_details(self) -> None:
-        self.details_expanded = not self.details_expanded
-        self.apply_geometry()
-        self.redraw()
+        return BASE_H
 
     def redraw(self) -> None:
         self.drawing.queue_draw()
@@ -371,9 +344,6 @@ class LedgerWindow(Gtk.Window):
             if logical_x >= BASE_W - 48 and 12 <= logical_y <= 48:
                 self.app.quit()
                 return True
-            if 24 <= logical_x <= BASE_W - 24 and 376 <= logical_y <= 414:
-                self.toggle_details()
-                return True
             self._dragging = True
             self._drag_ox = int(event.x_root)
             self._drag_oy = int(event.y_root)
@@ -389,9 +359,6 @@ class LedgerWindow(Gtk.Window):
         return False
 
     def _on_key_press(self, _w, event) -> bool:
-        if event.keyval in (Gdk.KEY_Return, Gdk.KEY_space):
-            self.toggle_details()
-            return True
         if event.keyval == Gdk.KEY_F5:
             self.app.refresh_now()
             return True
@@ -410,8 +377,7 @@ class LedgerWindow(Gtk.Window):
         alloc = self.drawing.get_allocation()
         x = event.x * BASE_W / max(1, alloc.width)
         y = event.y * self.logical_height / max(1, alloc.height)
-        hover = ("close" if x >= BASE_W - 48 and 12 <= y <= 48 else
-                 "details" if 24 <= x <= BASE_W - 24 and 376 <= y <= 414 else None)
+        hover = "close" if x >= BASE_W - 48 and 12 <= y <= 48 else None
         if hover != self._hover:
             self._hover = hover
             self.redraw()
@@ -444,10 +410,10 @@ class LedgerWindow(Gtk.Window):
         cr.show_text(value)
 
     def _paint_logical(self, cr: cairo.Context) -> None:
-        """Two large quota instruments, with secondary information on demand."""
+        """Antigravity weekly, Cursor API, and GPT weekly, each with its own warning color."""
         snap = self.app.snap
         w, h = BASE_W, self.logical_height
-        paper, ink, muted, rule, accent, alert, _ = self.app.settings.colors()
+        paper, ink, muted, rule, accent, alert, warn = self.app.settings.colors()
         cr.set_operator(cairo.OPERATOR_SOURCE)
         cr.set_source_rgba(0, 0, 0, 0)
         cr.paint()
@@ -481,33 +447,29 @@ class LedgerWindow(Gtk.Window):
             cr.fill()
         self._text(cr, "×", w - 37, 35, muted, 19)
 
-        for top, letter, label, pct, reset, error, stale in (
-            (76, "A", "Cursor API", snap.api_percent if snap else None,
-             snap.cycle_end if snap else None, (snap.error if snap and not snap.ok else None), False),
-            (222, "G", "Codex 周额度", snap.gpt_percent if snap and snap.gpt_ok else None,
-             snap.gpt_reset_at if snap else None, (snap.gpt_error if snap and not snap.gpt_ok else None),
-             bool(snap and snap.gpt_stale)),
+        settings = self.app.settings
+        for top, letter, label, pct, reset, error, stale, warning, critical in (
+            (76, "A", "Antigravity", snap.agy_percent if snap and snap.agy_ok else None,
+             snap.agy_reset_at if snap else None,
+             (snap.agy_error if snap and not snap.agy_ok else None),
+             bool(snap and snap.agy_stale),
+             settings.antigravity_warning, settings.antigravity_critical),
+            (222, "C", "Cursor API", snap.api_percent if snap else None,
+             snap.cycle_end if snap else None,
+             (snap.error if snap and not snap.ok else None), False,
+             settings.cursor_warning, settings.cursor_critical),
+            (368, "G", "GPT", snap.gpt_percent if snap and snap.gpt_ok else None,
+             snap.gpt_reset_at if snap else None,
+             (snap.gpt_error if snap and not snap.gpt_ok else None),
+             bool(snap and snap.gpt_stale),
+             settings.gpt_warning, settings.gpt_critical),
         ):
-            color = alert if _usage_tone(pct, self.app.settings.warning_threshold,
-                                        self.app.settings.critical_threshold) != "ok" else accent
+            tone = _usage_tone(pct, warning, critical)
+            color = _tone_color(tone, accent, warn, alert)
             self._metric_row(cr, top, letter, label, pct, reset, error, stale,
                              color, ink, muted, rule)
         self._rule(cr, 26, 207, w - 26, rule)
-
-        hover = getattr(self, "_hover", None) == "details"
-        _rounded_rect(cr, 24, 376, w - 48, 38, 10)
-        _rgba(cr, accent, 0.17 if hover else 0.08)
-        cr.fill_preserve()
-        if getattr(self, "drawing", None) is not None and self.drawing.has_focus():
-            _rgba(cr, accent, 0.8)
-            cr.set_line_width(1.2)
-            cr.stroke()
-        else:
-            cr.new_path()
-        self._text(cr, "收起详情" if self.details_expanded else "展开详情", 38, 400, ink, 11, True)
-        self._chevron(cr, w - 41, 395, up=self.details_expanded, color=accent)
-        if self.details_expanded:
-            self._paint_details(cr, snap, ink, muted, rule, accent)
+        self._rule(cr, 26, 353, w - 26, rule)
 
     def _meter(self, cr, x, y, width, pct, color, rule):
         _rgba(cr, rule, 0.6)
@@ -542,41 +504,6 @@ class LedgerWindow(Gtk.Window):
         sub = error or ("正在读取用量" if self.app.snap is None else
                         f"重置 {fmt_when(reset)}" if reset else "重置时间暂不可用")
         self._text(cr, sub, 27, top + 125, muted, 10, width=BASE_W - 54)
-
-    def _paint_details(self, cr, snap, ink, muted, rule, accent) -> None:
-        snap = snap or Snapshot(ok=False)
-        self._text(cr, "C", 27, 447, accent, 14, True, "figure")
-        self._text(cr, "Cursor Models", 49, 447, muted, 11)
-        pct = fmt_pct(snap.auto_percent)
-        _set_font(cr, size=23, bold=True, family="figure")
-        self._text(cr, pct, BASE_W - 27 - cr.text_extents(pct).width, 477,
-                   ink, 23, True, "figure")
-        self._text(cr, f"{fmt_usd(snap.auto_used_cents)} / {fmt_usd(snap.auto_limit_cents)}",
-                   27, 476, muted, 10, width=BASE_W - 155)
-        self._meter(cr, 27, 490, BASE_W - 54, snap.auto_percent, accent, rule)
-        self._rule(cr, 27, 522, BASE_W - 27, rule)
-        for y, label, start, end, estimated in (
-            (548, "Cursor 订阅周期", snap.cycle_start, snap.cycle_end, False),
-            (612, "Codex 订阅周期", snap.gpt_cycle_start, snap.gpt_cycle_end,
-             snap.gpt_cycle_estimated),
-        ):
-            self._text(cr, label + (" · 预计" if estimated else ""), 27, y, muted, 10)
-            value = _cycle_text(start, end) if start or end else "暂不可用"
-            self._text(cr, value, 27, y + 24, ink, 12, True, width=BASE_W - 54)
-
-    def _chevron(self, cr, x, y, *, up: bool, color) -> None:
-        _rgba(cr, color)
-        cr.set_line_width(1.4)
-        cr.set_line_cap(cairo.LINE_CAP_ROUND)
-        if up:
-            cr.move_to(x - 4, y + 2)
-            cr.line_to(x, y - 2)
-            cr.line_to(x + 4, y + 2)
-        else:
-            cr.move_to(x - 4, y - 2)
-            cr.line_to(x, y + 2)
-            cr.line_to(x + 4, y - 2)
-        cr.stroke()
 
     def _rule(self, cr: cairo.Context, x: float, y: float, right: float, rule) -> None:
         _rgba(cr, rule)
@@ -618,11 +545,21 @@ class LedgerApp:
         GLib.timeout_add(1800, self._ensure_panel)
 
     def tone(self) -> str:
+        """Panel color follows the more severe of A, C, and G."""
         if self.snap is None:
             return "ok"
-        figures = [p for p in (self.snap.api_percent, self.snap.gpt_percent) if p is not None]
-        return _usage_tone(max(figures) if figures else None,
-                           self.settings.warning_threshold, self.settings.critical_threshold)
+        agy_pct = self.snap.agy_percent if self.snap.agy_ok else None
+        agy = _usage_tone(
+            agy_pct, self.settings.antigravity_warning, self.settings.antigravity_critical,
+        )
+        cursor = _usage_tone(
+            self.snap.api_percent, self.settings.cursor_warning, self.settings.cursor_critical,
+        )
+        gpt_pct = self.snap.gpt_percent if self.snap.gpt_ok else None
+        gpt = _usage_tone(
+            gpt_pct, self.settings.gpt_warning, self.settings.gpt_critical,
+        )
+        return _worse_tone(agy, cursor, gpt)
 
     def apply_mode(self) -> None:
         mode = self.settings.display_mode
@@ -718,9 +655,9 @@ class LedgerApp:
             text=f"{__app_name__} {__version__}",
         )
         dialog.format_secondary_text(
-            "本机日账。登录态与用量只留在这台电脑上，不经过第三方服务器。\n"
-            "Cursor 走本机编辑器登录；Codex 走本机 ~/.codex 登录。\n"
-            "窗口：左键拖动，点「展开详情」查看 C 与订阅周期，右键打开菜单。"
+            "本机额度。登录态与用量只留在这台电脑上，不经过第三方服务器。\n"
+            "C 是 Cursor API，A 是 Antigravity 周额度，G 是 GPT 周额度。\n"
+            "窗口和顶栏都显示这三项。左键拖动，右键打开菜单。"
         )
         dialog.run()
         dialog.destroy()
@@ -738,7 +675,7 @@ class LedgerApp:
         threading.Thread(target=work, daemon=True).start()
 
     def _on_snapshot(self, snap: Snapshot) -> bool:
-        snap = preserve_last_good_gpt(snap, self.snap)
+        snap = preserve_last_good_agy(preserve_last_good_gpt(snap, self.snap), self.snap)
         self.snap = snap
         self.fetching = False
         self.last_updated = _clock_now()[:5]
@@ -765,19 +702,19 @@ class LedgerApp:
 
     def _push_panel(self) -> None:
         snap = self.snap
+        agy = snap.agy_percent if snap and snap.agy_ok else None
+        cursor = snap.api_percent if snap else None
+        gpt = snap.gpt_percent if snap and snap.gpt_ok else None
+        tone = self.tone()
         if snap is None or not snap.ok:
-            self.indicator.set_figures(
-                snap.api_percent if snap else None,
-                snap.gpt_percent if snap else None,
-                tone="warn",
-                gpt_stale=bool(snap and snap.gpt_stale),
-            )
-            return
+            tone = _worse_tone(tone, "warn")
         self.indicator.set_figures(
-            snap.api_percent,
-            snap.gpt_percent if snap.gpt_ok else None,
-            tone=self.tone(),
-            gpt_stale=snap.gpt_stale,
+            agy,
+            cursor,
+            gpt,
+            tone=tone,
+            agy_stale=bool(snap and snap.agy_stale),
+            gpt_stale=bool(snap and snap.gpt_stale),
         )
 
     def quit(self) -> None:

@@ -1,4 +1,4 @@
-"""AgentBudget mark: an open day-ledger, not a monitor glyph."""
+"""AgentBudget mark: a small open ledger, not a monitor glyph."""
 
 from __future__ import annotations
 

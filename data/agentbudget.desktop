@@ -2,11 +2,11 @@
 Type=Application
 Name=AgentBudget
 GenericName=Agent 额度
-Comment=本机查看 Cursor API、Cursor Models 与 Codex 周额度
+Comment=本机查看 Cursor API、Antigravity 与 GPT 用量
 Exec=agentbudget
 Icon=agentbudget
 Terminal=false
 Categories=Utility;Finance;
-Keywords=agent;cursor;codex;gpt;budget;api;usage;quota;额度;
+Keywords=agent;cursor;antigravity;gpt;budget;usage;quota;额度;
 StartupNotify=false
 StartupWMClass=agentbudget

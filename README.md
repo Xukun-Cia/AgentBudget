@@ -1,6 +1,6 @@
 # AgentBudget
 
-Ubuntu 上的本机 Agent 额度监视器。窗口与 GNOME 顶栏只显示 **A · Cursor API** 和 **G · Codex 周额度**，展开后查看 **C · Cursor Models** 及两份订阅周期。
+Ubuntu 上的本机 Agent 额度监视器。窗口和 GNOME 顶栏都显示 **A · Antigravity**、**C · Cursor API**、**G · GPT**。
 
 登录态与用量只留在本机；公开仓库只包含工具、测试和使用虚构数据生成的设计预览。
 
@@ -8,28 +8,29 @@ Ubuntu 上的本机 Agent 额度监视器。窗口与 GNOME 顶栏只显示 **A 
 
 | 位置 | 内容 |
 |---|---|
-| 窗口主界面 | A / G 已用百分比、额度刻度、各自的重置时间 |
-| 展开详情 | C 本期已用百分比与金额；Cursor / Codex 订阅周期 |
-| GNOME 顶栏 | ` A 12%  ·  G 56%`（虚构示例），缓存值以 `~` 标记 |
+| 窗口 | A Antigravity 周额度、C Cursor API、G GPT 周额度的已用百分比、额度刻度、各自的重置时间 |
+| GNOME 顶栏 | ` A 12%  ·  C 56%  ·  G 4%`（虚构示例），缓存值以 `~` 标记 |
 
-主数字取整到百分点。A 在 Cursor 计费周期结束时重置，G 在 Codex 周额度窗口结束时重置；**G 的周额度重置与订阅续费是两个不同时间**。
+主数字取整到百分点，只表示已用比例，不显示金额。A 在 Antigravity 的 Gemini 周窗口结束时重置，C 在 Cursor 计费周期结束时重置，G 在 GPT 周额度窗口结束时重置。不再显示 Cursor 的 Model / auto 额度。
 
-曜石、暖瓷两套主题；默认深色。右键打开设置，选择大小、缩放、刷新间隔、置顶及窗口 / 顶栏模式。左键拖动窗口；点击「展开详情」查看次要信息；Tab 聚焦后按空格或 Enter 展开，F5 刷新，菜单键打开右键菜单。
+每条额度单独设置警告和严重阈值。未达到警告时数字为黄铜色；达到警告变为琥珀色；达到严重变为朱红色。顶栏图标取三条里更严重的一档。
 
-![窗口预览（虚构数据）](design/agentbudget-v2.1-preview.png)
+曜石、暖瓷两套主题；默认深色。右键打开设置，选择大小、缩放、刷新间隔、置顶、窗口 / 顶栏模式，以及三条额度的阈值。默认每 60 秒刷新一次。左键拖动窗口；F5 刷新，菜单键打开右键菜单。
 
-[展开预览与设计说明](design/INK-LEDGER.md)
+![窗口预览（虚构数据）](design/agentbudget-v2.3-preview.png)
+
+[设计说明](design/INK-LEDGER.md)
 
 ## 安装与运行
 
-Ubuntu 22.04+、GTK 3、Node.js 12+。Cursor 和 Codex 必须在本机登录；顶栏模式需要 AppIndicator 扩展（Ubuntu 通常已启用）。
+Ubuntu 22.04+、GTK 3、Node.js 12+。Cursor、Antigravity 和 Codex 必须在本机登录。新版 Cursor 和 Antigravity 的登录态放在系统密钥环里，需要 `python3-secretstorage`；解密 Cursor 登录态还需要 `openssl` 或 `python3-pycryptodome`。顶栏模式需要 AppIndicator 扩展（Ubuntu 通常已启用）。
 
 ```bash
-sudo dpkg -i ./dist/agentbudget_2.1.0_all.deb
+sudo dpkg -i ./dist/agentbudget_2.3.0_all.deb
 agentbudget
 ```
 
-全新系统若提示缺少依赖，执行 `sudo apt --fix-broken install`。旧版 CursorBudget 包会自动被替换，已有主题和显示偏好继续保留。
+全新系统若提示缺少依赖，执行 `sudo apt --fix-broken install`。旧版 CursorBudget 包会自动被替换，已有主题和显示偏好继续保留。旧的共用警告阈值会分别套用到三条额度；曾经单独设置的 Codex 阈值留给 GPT，Grok 阈值留给 Antigravity。
 
 从源码运行：
 
@@ -51,26 +52,28 @@ python3 scripts/render_card_preview.py
 
 构建会先运行隐私检查，输出 `dist/agentbudget_<version>_all.deb`。源码运行优先使用本仓库的取数脚本，避免误读系统安装的旧版脚本。
 
-## 周期与额度来源
+## 额度来源
 
-**Cursor**：读取本机编辑器登录态，直连官网摘要与备用用量接口。周期起止始终作为一对更新，当前有效周期优先，避免旧备用响应覆盖新周期。API 和 Models 的额度分母优先从官方百分比与总消费反推；Ultra 档回退值分别为 $500、$3000。
+**Cursor API**：读取本机 Cursor 登录态。新版登录态是 `cursor-safe-storage` 密文，只用本机密钥环在内存里解密，不写回。然后并行请求官网用量摘要和当前计费周期。周期起止始终作为一对更新，当前有效周期优先。卡片只取 API 已用百分比；Model / auto 额度池不再展示。重置时间用当前计费周期的结束时刻。只有摘要和周期都没有百分比时，才再请求一次连接接口。
 
-**Codex**：读取本机 `~/.codex/auth.json`，直连用量接口，选择主额度组的约七日窗口；重置时间由服务端提供。网络超时、限流或临时服务故障会重试一次，仍失败时可保留 15 分钟内的有效额度并标为缓存；登录失效不会被缓存掩盖。
+**Antigravity**：读取本机密钥环里的 Antigravity 登录（或 `~/.gemini/antigravity-cli/antigravity-oauth-token`）。访问令牌过期时才向 Google 刷新一次，并只把短时访问令牌缓存在本机；不改写官方登录文件。额度来自 Gemini 周窗口 `gemini-weekly` 的已用比例。网络超时、限流或临时服务故障会重试一次，仍失败时可保留 15 分钟内的有效额度并标为缓存；登录失效不会被缓存掩盖。
 
-**Codex 订阅周期的限制**：用量接口不提供账单周期，登录令牌中的订阅日期也可能过期。有效日期直接展示；过期后，仅在用量接口仍确认 Plus / Pro 套餐、原日期能识别为月付或年付时，按日历续期并标注 **「预计」**。推算保留月末及闰年锚点，不使用固定 30 天；不能判断时显示「暂不可用」。预计日期不代表已核实扣款，改套餐、暂停或修改账单日后应以官方账单为准。
+**GPT**：读取本机 `~/.codex/auth.json`，直连用量接口，选择主额度组的约七日窗口；重置时间由服务端提供。失败时的缓存规则与 Antigravity 相同。
 
-新版不再拉取今日消费事件，也不再写今日 Codex 采样账本；旧版本地账本保留但不读取。Cursor 与 Codex 用量并行刷新，默认约 60 秒一次。
+应用不拉取今日消费事件，也不写今日采样账本；旧版本地账本即使还在也不会读取。三条额度并行刷新，默认 60 秒一次。这个间隔只重复读取各自的额度摘要。
 
 ## 隐私
 
-应用没有云端账号，也不上传数据至第三方服务器。请求仅发往 Cursor / OpenAI 自己的服务。
+应用没有云端账号，也不上传数据至第三方服务器。请求仅发往 Cursor、Google 与 OpenAI 自己的服务。
 
 | 数据 | 保存位置 | GitHub / 安装包 |
 |---|---|---|
 | Cursor 登录态 | 本机 Cursor 的 `state.vscdb` | 不包含 |
-| Codex 登录态 | 本机 `~/.codex/auth.json` | 不包含 |
+| Antigravity 登录态 | 系统密钥环，或 `~/.gemini/antigravity-cli/` | 不包含 |
+| Antigravity 短时访问令牌 | `~/.config/agentbudget/antigravity-session.json` | 不包含 |
+| GPT 登录态 | 本机 `~/.codex/auth.json` | 不包含 |
 | 桌面设置 | `~/.config/agentbudget/config.json` | 不包含 |
-| 旧版今日账本 | `~/.config/agentbudget/codex-daily.json` | 不包含 |
+| 旧版今日账本 | `~/.config/agentbudget/codex-daily.json` | 不包含，且不再读取 |
 | 可选调试记录 | 仓库外的 `~/.config/agentbudget/debug/` | 不包含 |
 
 `lib/status-json.js` 仅输出白名单汇总字段，不输出令牌、邮箱、账号标识或原始事件。窗口不会启用调试落盘；手动设置 `AGENTBUDGET_DEBUG=1` 才会写入递归脱敏的诊断记录，目录权限 `0700`、文件 `0600`。
@@ -80,11 +83,11 @@ python3 scripts/render_card_preview.py
 ## 目录
 
 - `agentbudget/`：GTK / Cairo 窗口、GNOME 顶栏、配置与快照解析。
-- `lib/`：Cursor / Codex 数据请求、周期选择和续期推算、脱敏工具。
+- `lib/`：Cursor、Antigravity、GPT 数据请求、周期选择、脱敏工具。
 - `scripts/`：构建、隐私扫描、虚构数据预览及诊断工具。
 - `tests/`：数据边界、周期回归、隐私与界面内容验证。
 - `design/`：视觉说明与虚构数据预览。
 
-使用 Cursor Dashboard 与 ChatGPT 的非公开接口，可能随官方更新失效。本项目与 Cursor、OpenAI 官方无关。
+使用 Cursor、Antigravity 与 ChatGPT 的非公开接口，可能随官方更新失效。本项目与 Cursor、Google、OpenAI 官方无关。
 
 MIT License

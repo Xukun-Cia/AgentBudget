@@ -19,19 +19,6 @@ def fmt_pct(value: Optional[float]) -> str:
     return f"{'-' if value < 0 else ''}{whole:.0f}%"
 
 
-def fmt_pct_fine(value: Optional[float]) -> str:
-    """Today's share of a pool, where a whole percent would erase the figure."""
-    if value is None or not math.isfinite(value):
-        return DASH
-    return f"{value:.2f}%"
-
-
-def fmt_usd(cents: Optional[float]) -> str:
-    if cents is None or not math.isfinite(cents):
-        return DASH
-    return f"${cents / 100:,.2f}"
-
-
 def fmt_when(value: Optional[str]) -> str:
     """Local month/day + clock time for a billing instant."""
     if not value:

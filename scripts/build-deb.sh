@@ -46,8 +46,8 @@ Conflicts: cursorbudget
 Replaces: cursorbudget
 Maintainer: Xukun-Cia <noreply@users.noreply.github.com>
 Description: Local agent quota monitor for Ubuntu
- AgentBudget shows Cursor API and Codex weekly quota in a floating window
- or GNOME top-bar readout. Expand for Cursor Models and billing cycles.
+ AgentBudget shows Cursor API, Antigravity weekly, and GPT weekly quotas.
+ The GNOME top bar shows the same three figures.
  Login state and usage stay on this machine.
 EOF
 

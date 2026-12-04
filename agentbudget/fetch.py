@@ -20,36 +20,21 @@ class Snapshot:
     error: Optional[str] = None
     fetch_error: Optional[str] = None
     api_percent: Optional[float] = None
-    api_used_cents: Optional[float] = None
-    api_limit_cents: Optional[float] = None
-    auto_percent: Optional[float] = None
-    auto_used_cents: Optional[float] = None
-    auto_limit_cents: Optional[float] = None
-    today_api_percent: Optional[float] = None
-    today_api_cents: Optional[float] = None
-    today_api_events: Optional[int] = None
-    today_auto_percent: Optional[float] = None
-    today_auto_cents: Optional[float] = None
-    today_auto_events: Optional[int] = None
-    today_truncated: bool = False
-    today_window_start: Optional[str] = None
-    today_window_end: Optional[str] = None
-    cycle_start: Optional[str] = None
     cycle_end: Optional[str] = None
+    agy_ok: bool = False
+    agy_error: Optional[str] = None
+    agy_transient: bool = False
+    agy_stale: bool = False
+    agy_fetched_at: Optional[str] = None
+    agy_percent: Optional[float] = None
+    agy_reset_at: Optional[str] = None
     gpt_ok: bool = False
     gpt_error: Optional[str] = None
     gpt_transient: bool = False
     gpt_stale: bool = False
     gpt_fetched_at: Optional[str] = None
-    gpt_plan: Optional[str] = None
     gpt_percent: Optional[float] = None
     gpt_reset_at: Optional[str] = None
-    gpt_limit_reached: Optional[bool] = None
-    gpt_cycle_estimated: bool = False
-    gpt_cycle_start: Optional[str] = None
-    gpt_cycle_end: Optional[str] = None
-    gpt_today_percent: Optional[float] = None
-    gpt_today_partial: bool = False
 
 
 def lib_dir() -> Path:
@@ -118,90 +103,82 @@ def _num(value) -> Optional[float]:
     return None
 
 
-def _int(value) -> Optional[int]:
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, int):
-        return value
-    if isinstance(value, float) and value == int(value):
-        return int(value)
-    return None
-
-
-def _bool_or_none(value) -> Optional[bool]:
-    return value if isinstance(value, bool) else None
-
-
 def snapshot_from_dict(data: dict) -> Snapshot:
     return Snapshot(
         ok=bool(data.get("ok")),
         error=data.get("error") or None,
         fetch_error=data.get("fetchError") or None,
         api_percent=_num(data.get("apiPercent")),
-        api_used_cents=_num(data.get("apiUsedCents")),
-        api_limit_cents=_num(data.get("apiLimitCents")),
-        auto_percent=_num(data.get("autoPercent")),
-        auto_used_cents=_num(data.get("autoUsedCents")),
-        auto_limit_cents=_num(data.get("autoLimitCents")),
-        today_api_percent=_num(data.get("todayApiPercent")),
-        today_api_cents=_num(data.get("todayApiCents")),
-        today_api_events=_int(data.get("todayApiEvents")),
-        today_auto_percent=_num(data.get("todayAutoPercent")),
-        today_auto_cents=_num(data.get("todayAutoCents")),
-        today_auto_events=_int(data.get("todayAutoEvents")),
-        today_truncated=bool(data.get("todayTruncated")),
-        today_window_start=data.get("todayWindowStart") or None,
-        today_window_end=data.get("todayWindowEnd") or None,
-        cycle_start=data.get("cycleStart") or None,
         cycle_end=data.get("cycleEnd") or None,
+        agy_ok=bool(data.get("agyOk")),
+        agy_error=data.get("agyError") or None,
+        agy_transient=bool(data.get("agyTransient")),
+        agy_stale=bool(data.get("agyStale")),
+        agy_fetched_at=data.get("agyFetchedAt") or None,
+        agy_percent=_num(data.get("agyPercent")),
+        agy_reset_at=data.get("agyResetAt") or None,
         gpt_ok=bool(data.get("gptOk")),
         gpt_error=data.get("gptError") or None,
         gpt_transient=bool(data.get("gptTransient")),
         gpt_stale=bool(data.get("gptStale")),
         gpt_fetched_at=data.get("gptFetchedAt") or None,
-        gpt_plan=data.get("gptPlan") or None,
         gpt_percent=_num(data.get("gptPercent")),
         gpt_reset_at=data.get("gptResetAt") or None,
-        gpt_limit_reached=_bool_or_none(data.get("gptLimitReached")),
-        gpt_cycle_estimated=bool(data.get("gptCycleEstimated")),
-        gpt_cycle_start=data.get("gptCycleStart") or None,
-        gpt_cycle_end=data.get("gptCycleEnd") or None,
-        gpt_today_percent=_num(data.get("gptTodayPercent")),
-        gpt_today_partial=bool(data.get("gptTodayPartial")),
     )
 
 
-GPT_STALE_MAX_SEC = 15 * 60
+STALE_MAX_SEC = 15 * 60
 
 
-def preserve_last_good_gpt(current: Snapshot, previous: Optional[Snapshot]) -> Snapshot:
-    """Reuse a recent GPT value only for a transient failed refresh."""
-    if current.gpt_ok and current.gpt_percent is not None:
-        return replace(current, gpt_stale=False)
-    if not current.gpt_transient or previous is None:
+def _preserve_last_good(
+    current: Snapshot,
+    previous: Optional[Snapshot],
+    prefix: str,
+    fallback_error: str,
+) -> Snapshot:
+    """Reuse a recent value only for a transient failed refresh."""
+    ok_key = f"{prefix}_ok"
+    percent_key = f"{prefix}_percent"
+    fetched_key = f"{prefix}_fetched_at"
+    transient_key = f"{prefix}_transient"
+    error_key = f"{prefix}_error"
+    stale_key = f"{prefix}_stale"
+    if getattr(current, ok_key) and getattr(current, percent_key) is not None:
+        return replace(current, **{stale_key: False})
+    if not getattr(current, transient_key) or previous is None:
         return current
-    if not previous.gpt_ok or previous.gpt_percent is None or not previous.gpt_fetched_at:
+    if not getattr(previous, ok_key) or getattr(previous, percent_key) is None or not getattr(previous, fetched_key):
         return current
     try:
-        fetched = datetime.fromisoformat(previous.gpt_fetched_at.replace("Z", "+00:00"))
+        fetched = datetime.fromisoformat(str(getattr(previous, fetched_key)).replace("Z", "+00:00"))
         age = (datetime.now(timezone.utc) - fetched.astimezone(timezone.utc)).total_seconds()
     except (TypeError, ValueError):
         return current
-    if age < 0 or age > GPT_STALE_MAX_SEC:
+    if age < 0 or age > STALE_MAX_SEC:
         return current
 
     values = {
         field: getattr(previous, field)
         for field in Snapshot.__dataclass_fields__
-        if field.startswith("gpt_") and not field.startswith("gpt_today")
+        if field.startswith(f"{prefix}_")
     }
     values.update({
-        "gpt_ok": True,
-        "gpt_error": current.gpt_error or "GPT 用量暂时刷新失败",
-        "gpt_transient": True,
-        "gpt_stale": True,
+        ok_key: True,
+        error_key: getattr(current, error_key) or fallback_error,
+        transient_key: True,
+        stale_key: True,
     })
     return replace(current, **values)
+
+
+def preserve_last_good_gpt(current: Snapshot, previous: Optional[Snapshot]) -> Snapshot:
+    """Reuse a recent GPT value only for a transient failed refresh."""
+    return _preserve_last_good(current, previous, "gpt", "GPT 用量暂时刷新失败")
+
+
+def preserve_last_good_agy(current: Snapshot, previous: Optional[Snapshot]) -> Snapshot:
+    """Reuse a recent Antigravity value only for a transient failed refresh."""
+    return _preserve_last_good(current, previous, "agy", "Antigravity 用量暂时刷新失败")
 
 
 def fetch_snapshot() -> Snapshot:

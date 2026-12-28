@@ -6,35 +6,43 @@ import json
 import os
 import shutil
 import subprocess
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
-from typing import Iterator, Optional
+from typing import Dict, Iterable, Iterator, Optional
+
+from .settings import PROVIDERS
 
 FETCH_TIMEOUT_SEC = 90
 
 
+@dataclass(frozen=True)
+class Reading:
+    """One provider's figure. ``percent`` is the used share."""
+
+    ok: bool = False
+    percent: Optional[float] = None
+    reset_at: Optional[str] = None
+    error: Optional[str] = None
+    transient: bool = False
+    stale: bool = False
+    fetched_at: Optional[str] = None
+
+
 @dataclass
 class Snapshot:
-    ok: bool
-    error: Optional[str] = None
-    fetch_error: Optional[str] = None
-    api_percent: Optional[float] = None
-    cycle_end: Optional[str] = None
-    agy_ok: bool = False
-    agy_error: Optional[str] = None
-    agy_transient: bool = False
-    agy_stale: bool = False
-    agy_fetched_at: Optional[str] = None
-    agy_percent: Optional[float] = None
-    agy_reset_at: Optional[str] = None
-    gpt_ok: bool = False
-    gpt_error: Optional[str] = None
-    gpt_transient: bool = False
-    gpt_stale: bool = False
-    gpt_fetched_at: Optional[str] = None
-    gpt_percent: Optional[float] = None
-    gpt_reset_at: Optional[str] = None
+    """Readings for the providers that were asked for, keyed by provider."""
+
+    readings: Dict[str, Reading] = field(default_factory=dict)
+
+    def get(self, key: str) -> Optional[Reading]:
+        return self.readings.get(key)
+
+
+def failed_snapshot(providers: Iterable[str], error: str) -> Snapshot:
+    """The reader itself failed, so no provider got an answer this round."""
+    return Snapshot({key: Reading(error=error, transient=True) for key in providers})
 
 
 def lib_dir() -> Path:
@@ -69,6 +77,7 @@ def _iter_node() -> Iterator[str]:
             yield fallback
 
 
+@lru_cache(maxsize=None)
 def _node_major(path: str) -> Optional[int]:
     try:
         out = subprocess.check_output(
@@ -98,96 +107,76 @@ def resolve_node() -> str:
 
 
 def _num(value) -> Optional[float]:
-    if isinstance(value, (int, float)) and value == value:
-        return float(value)
-    return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value:
+        return None
+    return float(value)
 
 
-def snapshot_from_dict(data: dict) -> Snapshot:
-    return Snapshot(
-        ok=bool(data.get("ok")),
-        error=data.get("error") or None,
-        fetch_error=data.get("fetchError") or None,
-        api_percent=_num(data.get("apiPercent")),
-        cycle_end=data.get("cycleEnd") or None,
-        agy_ok=bool(data.get("agyOk")),
-        agy_error=data.get("agyError") or None,
-        agy_transient=bool(data.get("agyTransient")),
-        agy_stale=bool(data.get("agyStale")),
-        agy_fetched_at=data.get("agyFetchedAt") or None,
-        agy_percent=_num(data.get("agyPercent")),
-        agy_reset_at=data.get("agyResetAt") or None,
-        gpt_ok=bool(data.get("gptOk")),
-        gpt_error=data.get("gptError") or None,
-        gpt_transient=bool(data.get("gptTransient")),
-        gpt_stale=bool(data.get("gptStale")),
-        gpt_fetched_at=data.get("gptFetchedAt") or None,
-        gpt_percent=_num(data.get("gptPercent")),
-        gpt_reset_at=data.get("gptResetAt") or None,
-    )
+def snapshot_from_dict(data: dict, providers: Optional[Iterable[str]] = None) -> Snapshot:
+    percent = _num(data.get("apiPercent"))
+    readings = {
+        "cursor": Reading(
+            ok=bool(data.get("ok")) and percent is not None,
+            percent=percent,
+            reset_at=data.get("cycleEnd") or None,
+            error=data.get("error") or None,
+            transient=bool(data.get("cursorTransient")),
+            fetched_at=data.get("cursorFetchedAt") or None,
+        ),
+    }
+    for key, prefix in (("antigravity", "agy"), ("gpt", "gpt")):
+        percent = _num(data.get(f"{prefix}Percent"))
+        readings[key] = Reading(
+            ok=bool(data.get(f"{prefix}Ok")) and percent is not None,
+            percent=percent,
+            reset_at=data.get(f"{prefix}ResetAt") or None,
+            error=data.get(f"{prefix}Error") or None,
+            transient=bool(data.get(f"{prefix}Transient")),
+            stale=bool(data.get(f"{prefix}Stale")),
+            fetched_at=data.get(f"{prefix}FetchedAt") or None,
+        )
+    wanted = [p.key for p in PROVIDERS] if providers is None else list(providers)
+    return Snapshot({key: readings[key] for key in wanted})
 
 
 STALE_MAX_SEC = 15 * 60
 
 
-def _preserve_last_good(
-    current: Snapshot,
-    previous: Optional[Snapshot],
-    prefix: str,
-    fallback_error: str,
-) -> Snapshot:
+def _keep_recent(current: Reading, previous: Optional[Reading]) -> Reading:
     """Reuse a recent value only for a transient failed refresh."""
-    ok_key = f"{prefix}_ok"
-    percent_key = f"{prefix}_percent"
-    fetched_key = f"{prefix}_fetched_at"
-    transient_key = f"{prefix}_transient"
-    error_key = f"{prefix}_error"
-    stale_key = f"{prefix}_stale"
-    if getattr(current, ok_key) and getattr(current, percent_key) is not None:
-        return replace(current, **{stale_key: False})
-    if not getattr(current, transient_key) or previous is None:
+    if current.ok or not current.transient:
         return current
-    if not getattr(previous, ok_key) or getattr(previous, percent_key) is None or not getattr(previous, fetched_key):
+    if previous is None or not previous.ok or not previous.fetched_at:
         return current
     try:
-        fetched = datetime.fromisoformat(str(getattr(previous, fetched_key)).replace("Z", "+00:00"))
+        fetched = datetime.fromisoformat(previous.fetched_at.replace("Z", "+00:00"))
         age = (datetime.now(timezone.utc) - fetched.astimezone(timezone.utc)).total_seconds()
     except (TypeError, ValueError):
         return current
     if age < 0 or age > STALE_MAX_SEC:
         return current
+    return replace(previous, stale=True, transient=True, error=current.error)
 
-    values = {
-        field: getattr(previous, field)
-        for field in Snapshot.__dataclass_fields__
-        if field.startswith(f"{prefix}_")
-    }
-    values.update({
-        ok_key: True,
-        error_key: getattr(current, error_key) or fallback_error,
-        transient_key: True,
-        stale_key: True,
+
+def preserve_last_good(current: Snapshot, previous: Optional[Snapshot]) -> Snapshot:
+    if previous is None:
+        return current
+    return Snapshot({
+        key: _keep_recent(reading, previous.get(key))
+        for key, reading in current.readings.items()
     })
-    return replace(current, **values)
 
 
-def preserve_last_good_gpt(current: Snapshot, previous: Optional[Snapshot]) -> Snapshot:
-    """Reuse a recent GPT value only for a transient failed refresh."""
-    return _preserve_last_good(current, previous, "gpt", "GPT 用量暂时刷新失败")
-
-
-def preserve_last_good_agy(current: Snapshot, previous: Optional[Snapshot]) -> Snapshot:
-    """Reuse a recent Antigravity value only for a transient failed refresh."""
-    return _preserve_last_good(current, previous, "agy", "Antigravity 用量暂时刷新失败")
-
-
-def fetch_snapshot() -> Snapshot:
-    script = lib_dir() / "status-json.js"
+def fetch_snapshot(providers: Iterable[str]) -> Snapshot:
+    """Read only the given providers. The others are never contacted."""
+    wanted = list(providers)
+    if not wanted:
+        return Snapshot()
     env = os.environ.copy()
     env.pop("AGENTBUDGET_DEBUG", None)
     try:
         proc = subprocess.run(
-            [resolve_node(), str(script)],
+            [resolve_node(), str(lib_dir() / "status-json.js"), f"--providers={','.join(wanted)}"],
             capture_output=True,
             text=True,
             timeout=FETCH_TIMEOUT_SEC,
@@ -195,17 +184,19 @@ def fetch_snapshot() -> Snapshot:
             check=False,
         )
     except subprocess.TimeoutExpired:
-        return Snapshot(ok=False, error="读取用量超时")
-    except RuntimeError as err:
-        return Snapshot(ok=False, error=str(err))
+        return failed_snapshot(wanted, "读取用量超时")
+    except (OSError, ValueError, RuntimeError) as err:
+        return failed_snapshot(wanted, str(err))
 
     raw = (proc.stdout or "").strip()
     if not raw:
-        return Snapshot(ok=False, error=f"用量读取失败（exit {proc.returncode}）")
+        return failed_snapshot(wanted, f"用量读取失败（exit {proc.returncode}）")
     try:
         payload = json.loads(raw)
     except json.JSONDecodeError:
-        return Snapshot(ok=False, error="用量快照不是合法 JSON")
+        return failed_snapshot(wanted, "用量快照不是合法 JSON")
     if not isinstance(payload, dict):
-        return Snapshot(ok=False, error="用量快照格式错误")
-    return snapshot_from_dict(payload)
+        return failed_snapshot(wanted, "用量快照格式错误")
+    if proc.returncode != 0:
+        return failed_snapshot(wanted, str(payload.get("error") or "用量读取失败"))
+    return snapshot_from_dict(payload, wanted)

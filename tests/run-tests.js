@@ -170,3 +170,33 @@ const { mergePlanUsage } = require('../lib/cursorApi');
 const currentSummary = { billingCycleStart: '2026-10-03T00:00:00Z', billingCycleEnd: '2026-11-03T00:00:00Z', apiUsedPercent: 5 };
 mergePlanUsage(currentSummary, { billingCycleStart: '2026-09-03T00:00:00Z', billingCycleEnd: '2026-10-03T00:00:00Z', planUsage: { apiPercentUsed: 99 } }, now);
 assert.strictEqual(currentSummary.apiUsedPercent, 5, 'stale cycle usage must not contaminate current figures');
+
+// Only the listed providers are read, and Cursor failures say what happened.
+const { cursorFailure, parseProviders } = require('../lib/compute');
+assert.deepStrictEqual(parseProviders([]), ['cursor', 'antigravity', 'gpt']);
+assert.deepStrictEqual(parseProviders(['--providers=gpt,cursor,other']), ['cursor', 'gpt']);
+assert.deepStrictEqual(parseProviders(['--providers=']), []);
+assert.strictEqual(cursorFailure(['usage-summary: HTTP 401']).transient, false);
+assert.strictEqual(cursorFailure(['usage-summary: Request timed out']).transient, true);
+
+// Reading the Cursor login must never create or change its database.
+const os = require('os');
+const { execFileSync } = require('child_process');
+const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agentbudget-'));
+const stateDir = path.join(home, '.config', 'Cursor', 'User', 'globalStorage');
+const db = path.join(stateDir, 'state.vscdb');
+const readToken = () => JSON.parse(execFileSync(process.execPath, ['-e',
+  `process.stdout.write(JSON.stringify(require(${JSON.stringify(path.join(__dirname, '../lib/cursorApi.js'))}).readTokenFromDb()))`,
+], { env: { ...process.env, HOME: home }, encoding: 'utf8' }));
+fs.mkdirSync(stateDir, { recursive: true });
+assert(readToken().error.includes('未找到 Cursor 登录态'));
+assert.strictEqual(fs.existsSync(db), false);
+const jwt = ['e30', Buffer.from('{"sub":"auth0|user_1"}').toString('base64').replace(/=+$/, ''), 'x'].join('.');
+execFileSync('python3', ['-c', `
+import sqlite3, sys
+c = sqlite3.connect(sys.argv[1])
+c.execute("CREATE TABLE ItemTable (key TEXT, value TEXT)")
+c.execute("INSERT INTO ItemTable VALUES ('cursorAuth/accessToken', ?)", (sys.argv[2],))
+c.commit()`, db, jwt]);
+assert.strictEqual(readToken().userId, 'user_1');
+console.log('Provider selection checks passed.');

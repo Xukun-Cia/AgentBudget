@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Iterable, Optional, Tuple
 
 import cairo
 from gi.repository import Gio, GLib
 
 from . import __app_name__, __version__
 from .fmt import fmt_pct
-from .icon import paint_app_icon
+from .icon import paint_panel_icon
+from .settings import PROVIDERS
 
 SNI_PATH = "/StatusNotifierItem"
 MENU_PATH = "/MenuBar"
@@ -146,8 +147,15 @@ ID_SETTINGS = 5
 ID_SEP2 = 6
 ID_ABOUT = 7
 ID_QUIT = 8
-# Stable width guide for A, C, and G. Stale values keep the tilde.
-LABEL_GUIDE = " A ~100%  ·  C 100%  ·  G ~100%"
+ID_SEP3 = 9
+ID_TRACK = {100 + index: provider for index, provider in enumerate(PROVIDERS)}
+MENU_ORDER = (
+    ID_WINDOW, ID_PANEL, ID_SEP1, *ID_TRACK, ID_SEP3,
+    ID_REFRESH, ID_SETTINGS, ID_SEP2, ID_ABOUT, ID_QUIT,
+)
+
+# (letter, used percent, stale)
+Figure = Tuple[str, Optional[float], bool]
 
 
 def _marked_pct(value, stale: bool = False) -> str:
@@ -157,16 +165,18 @@ def _marked_pct(value, stale: bool = False) -> str:
     return text
 
 
-def panel_label(antigravity, cursor=None, gpt=None, agy_stale: bool = False, gpt_stale: bool = False) -> str:
-    """Top bar text: A Antigravity, C Cursor API, and G GPT.
+def panel_label(figures: Iterable[Figure]) -> str:
+    """Top bar text for the tracked providers, as used percents.
 
     The leading space keeps the figures off the app icon.
     """
-    return (
-        f" A {_marked_pct(antigravity, agy_stale)}"
-        f"  ·  C {_marked_pct(cursor)}"
-        f"  ·  G {_marked_pct(gpt, gpt_stale)}"
-    )
+    parts = [f"{letter} {_marked_pct(value, stale)}" for letter, value, stale in figures]
+    return " " + ("  ·  ".join(parts) or "未跟踪")
+
+
+def label_guide(figures: Iterable[Figure]) -> str:
+    """Widest text these providers can produce, so the bar does not shift."""
+    return panel_label((letter, 100, True) for letter, _value, _stale in figures)
 
 
 def _icon_theme_path() -> str:
@@ -177,16 +187,18 @@ def _icon_theme_path() -> str:
     return str(system) if system.is_dir() else ""
 
 
-def _icon_pixmap(size: int = 22, tone: str = "ok") -> tuple[int, int, bytes]:
-    """Square app logo for the panel (daybook mark)."""
+def _icon_pixmap(tone: str = "ok", size: int = 44) -> tuple[int, int, bytes]:
+    """Quota ring as straight-alpha ARGB, large enough for a 2x top bar."""
     surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, size, size)
-    cr = cairo.Context(surface)
-    paint_app_icon(cr, float(size), tone=tone)
+    paint_panel_icon(cairo.Context(surface), float(size), tone=tone)
+    surface.flush()
     raw = bytes(surface.get_data())
     out = bytearray(len(raw))
     for i in range(0, len(raw), 4):
-        b, g, r, a = raw[i : i + 4]
-        out[i : i + 4] = bytes((a, r, g, b))
+        blue, green, red, alpha = raw[i : i + 4]
+        if alpha:  # cairo stores premultiplied color
+            red, green, blue = (min(255, c * 255 // alpha) for c in (red, green, blue))
+        out[i : i + 4] = bytes((alpha, red, green, blue))
     return size, size, bytes(out)
 
 
@@ -204,6 +216,8 @@ class PanelIndicator:
         on_about: Callable[[], None],
         on_quit: Callable[[], None],
         get_mode: Callable[[], str],
+        on_track: Callable[[str, bool], None],
+        is_tracked: Callable[[str], bool],
     ) -> None:
         self._on_mode = on_mode
         self._on_refresh = on_refresh
@@ -211,14 +225,17 @@ class PanelIndicator:
         self._on_about = on_about
         self._on_quit = on_quit
         self._get_mode = get_mode
+        self._on_track = on_track
+        self._is_tracked = is_tracked
         self._conn: Optional[Gio.DBusConnection] = None
         self._sni_reg = 0
         self._menu_reg = 0
         self._owner_id = 0
         self._watch_ids: list[int] = []
-        self._registered = False
+        self._hosts: set = set()  # watchers that accepted this item
         self._status = "Passive"
-        self._label = panel_label(None, None, None)
+        self._label = panel_label(())
+        self._guide = label_guide(())
         self._tone = "ok"
         self._revision = 1
         self._icon_theme = _icon_theme_path()
@@ -228,7 +245,7 @@ class PanelIndicator:
 
     @property
     def available(self) -> bool:
-        return self._registered
+        return bool(self._hosts)
 
     def start(self) -> None:
         self._owner_id = Gio.bus_own_name(
@@ -254,36 +271,32 @@ class PanelIndicator:
         if self._owner_id:
             Gio.bus_unown_name(self._owner_id)
             self._owner_id = 0
-        self._registered = False
+        self._hosts.clear()
 
     def set_visible(self, visible: bool) -> None:
         self._status = "Active" if visible else "Passive"
         self._emit_sni("NewStatus", GLib.Variant("(s)", (self._status,)))
         self._emit_props({"Status": GLib.Variant("s", self._status)})
 
-    def set_figures(
-        self,
-        antigravity,
-        cursor=None,
-        gpt=None,
-        tone: str = "ok",
-        agy_stale: bool = False,
-        gpt_stale: bool = False,
-    ) -> None:
-        label = panel_label(antigravity, cursor, gpt, agy_stale, gpt_stale)
-        tone_changed = tone != self._tone
-        if label == self._label and not tone_changed:
-            return
-        self._label = label
-        if tone_changed:
+    def set_figures(self, figures: Iterable[Figure], tone: str = "ok") -> None:
+        figures = tuple(figures)
+        label, guide = panel_label(figures), label_guide(figures)
+        if tone != self._tone:
             self._tone = tone
             self._pixmap = _icon_pixmap(tone=tone)
             self._emit_sni("NewIcon", None)
             self._emit_props({"IconPixmap": GLib.Variant("a(iiay)", [self._pixmap])})
-        self._emit_sni("XAyatanaNewLabel", GLib.Variant("(ss)", (self._label, LABEL_GUIDE)))
-        self._emit_props({"XAyatanaLabel": GLib.Variant("s", self._label)})
+        if (label, guide) == (self._label, self._guide):
+            return
+        self._label, self._guide = label, guide
+        self._emit_sni("XAyatanaNewLabel", GLib.Variant("(ss)", (label, guide)))
+        self._emit_props({
+            "XAyatanaLabel": GLib.Variant("s", label),
+            "XAyatanaLabelGuide": GLib.Variant("s", guide),
+        })
 
-    def sync_mode(self, mode: str) -> None:
+    def sync_menu(self) -> None:
+        """Tell the shell that a radio or check mark changed."""
         self._revision += 1
         if self._conn is None:
             return
@@ -295,8 +308,8 @@ class PanelIndicator:
             GLib.Variant("(ui)", (self._revision, 0)),
         )
         updated = [
-            (ID_WINDOW, {"toggle-state": GLib.Variant("i", 1 if mode == "window" else 0)}),
-            (ID_PANEL, {"toggle-state": GLib.Variant("i", 1 if mode == "panel" else 0)}),
+            (item_id, {"toggle-state": self._item_props(item_id)["toggle-state"]})
+            for item_id in (ID_WINDOW, ID_PANEL, *ID_TRACK)
         ]
         self._conn.emit_signal(
             None,
@@ -321,7 +334,7 @@ class PanelIndicator:
                     watcher,
                     Gio.BusNameWatcherFlags.NONE,
                     lambda *_a, w=watcher: self._register(w),
-                    None,
+                    lambda *_a, w=watcher: self._hosts.discard(w),
                 )
             )
 
@@ -349,7 +362,7 @@ class PanelIndicator:
                 3000,
                 None,
             )
-            self._registered = True
+            self._hosts.add(watcher)
             return True
         except GLib.Error:
             return False
@@ -380,7 +393,8 @@ class PanelIndicator:
             "IconThemePath": GLib.Variant("s", self._icon_theme),
             "Menu": GLib.Variant("o", MENU_PATH),
             "ItemIsMenu": GLib.Variant("b", True),
-            "IconName": GLib.Variant("s", "agentbudget"),
+            # A name would win over the pixmap and hide the warning colors.
+            "IconName": GLib.Variant("s", ""),
             "IconPixmap": GLib.Variant("a(iiay)", [self._pixmap]),
             "OverlayIconName": GLib.Variant("s", ""),
             "OverlayIconPixmap": GLib.Variant("a(iiay)", []),
@@ -388,7 +402,7 @@ class PanelIndicator:
             "AttentionIconPixmap": GLib.Variant("a(iiay)", []),
             "AttentionMovieName": GLib.Variant("s", ""),
             "XAyatanaLabel": GLib.Variant("s", self._label),
-            "XAyatanaLabelGuide": GLib.Variant("s", LABEL_GUIDE),
+            "XAyatanaLabelGuide": GLib.Variant("s", self._guide),
         }
         return mapping.get(name)
 
@@ -424,7 +438,16 @@ class PanelIndicator:
                 "enabled": GLib.Variant("b", True),
                 "visible": GLib.Variant("b", True),
             }
-        if item_id in (ID_SEP1, ID_SEP2):
+        if item_id in ID_TRACK:
+            provider = ID_TRACK[item_id]
+            return {
+                "label": GLib.Variant("s", f"跟踪 {provider.name}"),
+                "toggle-type": GLib.Variant("s", "checkmark"),
+                "toggle-state": GLib.Variant("i", int(self._is_tracked(provider.key))),
+                "enabled": GLib.Variant("b", True),
+                "visible": GLib.Variant("b", True),
+            }
+        if item_id in (ID_SEP1, ID_SEP2, ID_SEP3):
             return {"type": GLib.Variant("s", "separator"), "visible": GLib.Variant("b", True)}
         labels = {
             ID_REFRESH: "立即刷新",
@@ -443,10 +466,7 @@ class PanelIndicator:
     def _layout(self) -> GLib.Variant:
         children = [
             _leaf(i, self._item_props(i))
-            for i in (
-                ID_WINDOW, ID_PANEL, ID_SEP1, ID_REFRESH, ID_SETTINGS,
-                ID_SEP2, ID_ABOUT, ID_QUIT,
-            )
+            for i in MENU_ORDER
         ]
         return GLib.Variant(
             "(ia{sv}av)",
@@ -503,6 +523,9 @@ class PanelIndicator:
             self._on_mode("window")
         elif item_id == ID_PANEL:
             self._on_mode("panel")
+        elif item_id in ID_TRACK:
+            key = ID_TRACK[item_id].key
+            self._on_track(key, not self._is_tracked(key))
         elif item_id == ID_REFRESH:
             self._on_refresh()
         elif item_id == ID_SETTINGS:

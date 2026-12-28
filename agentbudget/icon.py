@@ -1,4 +1,4 @@
-"""AgentBudget mark: a small open ledger, not a monitor glyph."""
+"""AgentBudget mark: the quota ring from the card, set in graphite glass."""
 
 from __future__ import annotations
 
@@ -6,96 +6,69 @@ import math
 
 import cairo
 
-INKSTONE = (0.18, 0.14, 0.11)
-LEAF = (0.965, 0.945, 0.910)
-OCHRE = (0.78, 0.55, 0.22)
-CINNABAR = (0.78, 0.28, 0.22)
-AMBER = (0.86, 0.58, 0.18)
-SOOT = (0.16, 0.13, 0.11)
-RULE = (0.62, 0.42, 0.16, 0.45)
+from .glass import rounded_rect
+
+_TONES = {
+    "ok": (0.20, 0.80, 0.27),
+    "warn": (1.0, 0.72, 0.13),
+    "critical": (1.0, 0.45, 0.32),
+}
+_SHARE = 0.72  # how much of the ring is lit
 
 
-def rounded_rect(cr: cairo.Context, x: float, y: float, w: float, h: float, r: float) -> None:
-    r = min(r, w / 2.0, h / 2.0)
-    cr.new_sub_path()
-    cr.arc(x + w - r, y + r, r, -math.pi / 2, 0)
-    cr.arc(x + w - r, y + h - r, r, 0, math.pi / 2)
-    cr.arc(x + r, y + h - r, r, math.pi / 2, math.pi)
-    cr.arc(x + r, y + r, r, math.pi, 3 * math.pi / 2)
-    cr.close_path()
-
-
-def _tone_color(tone: str) -> tuple[float, float, float]:
-    if tone == "critical":
-        return CINNABAR
-    if tone == "warn":
-        return AMBER
-    return OCHRE
-
-
-def paint_app_icon(cr: cairo.Context, size: float, tone: str = "ok") -> None:
+def _ring(cr, center, radius, width, color, track) -> None:
+    red, green, blue = color
+    start = -math.pi / 2
+    end = start + math.tau * _SHARE
     cr.save()
-    rounded_rect(cr, 0, 0, size, size, size * 0.20)
-    cr.set_source_rgb(*INKSTONE)
-    cr.fill()
-    paint_mark(cr, size / 2.0, size / 2.0, size * 0.38, tone=tone)
-    cr.restore()
-
-
-def paint_mark(
-    cr: cairo.Context,
-    cx: float,
-    cy: float,
-    radius: float,
-    tone: str = "ok",
-) -> None:
-    """Open ledger: two leaves, ochre spine, a day-arc on the right page."""
-    cr.save()
-    w = radius * 1.72
-    h = radius * 1.28
-    x = cx - w / 2.0
-    y = cy - h / 2.0
-    spine = max(1.6, radius * 0.14)
-    gutter = spine * 0.55
-
-    # left leaf
-    cr.set_source_rgb(*LEAF)
-    cr.rectangle(x, y, w / 2.0 - gutter / 2.0, h)
-    cr.fill()
-    # right leaf
-    cr.rectangle(x + w / 2.0 + gutter / 2.0, y, w / 2.0 - gutter / 2.0, h)
-    cr.fill()
-    # spine
-    cr.set_source_rgb(*OCHRE)
-    cr.rectangle(cx - spine / 2.0, y - radius * 0.04, spine, h + radius * 0.08)
-    cr.fill()
-
-    # ruled lines on the left page
-    cr.set_source_rgba(*RULE)
-    cr.set_line_width(max(0.7, radius * 0.035))
-    left = x + radius * 0.16
-    right = cx - spine / 2.0 - radius * 0.10
-    for i in range(3):
-        ly = y + h * (0.32 + i * 0.22)
-        cr.move_to(left, ly)
-        cr.line_to(right, ly)
-        cr.stroke()
-
-    # day-arc on the right page — remaining light of the workday
-    accent = _tone_color(tone)
-    rx = cx + w * 0.22
-    ry = cy + h * 0.02
-    cr.set_source_rgb(*accent)
-    cr.set_line_width(max(1.4, radius * 0.10))
+    cr.set_line_width(width)
+    cr.arc(center, center, radius, 0, math.tau)
+    cr.set_source_rgba(red, green, blue, track)
+    cr.stroke()
     cr.set_line_cap(cairo.LINE_CAP_ROUND)
-    cr.arc(rx, ry, radius * 0.28, math.radians(200), math.radians(20))
-    cr.stroke()
-    cr.arc(rx, ry, max(1.1, radius * 0.07), 0, math.tau)
-    cr.fill()
-
-    # soot edge
-    cr.set_source_rgba(SOOT[0], SOOT[1], SOOT[2], 0.55)
-    cr.set_line_width(max(0.8, radius * 0.04))
-    cr.rectangle(x, y, w, h)
+    cr.arc(center, center, radius, start, end)
+    light = cairo.LinearGradient(center, center - radius, center, center + radius)
+    light.add_color_stop_rgb(0, *(c + (1 - c) * 0.28 for c in color))
+    light.add_color_stop_rgb(1, *color)
+    cr.set_source(light)
     cr.stroke()
     cr.restore()
+
+
+def paint_app_icon(cr: cairo.Context, size: float) -> None:
+    """Launcher icon: a glass tile with light falling from the top left."""
+    inset = size * 0.045
+    side = size - 2 * inset
+    radius = side * 0.235
+    cr.save()
+    body = cairo.LinearGradient(0, inset, 0, inset + side)
+    body.add_color_stop_rgb(0, 0.33, 0.34, 0.37)
+    body.add_color_stop_rgb(0.5, 0.18, 0.185, 0.205)
+    body.add_color_stop_rgb(1, 0.10, 0.105, 0.12)
+    rounded_rect(cr, inset, inset, side, side, radius)
+    cr.set_source(body)
+    cr.fill_preserve()
+    cr.clip()
+    glow = cairo.RadialGradient(size * 0.5, size * 0.56, 0, size * 0.5, size * 0.56, size * 0.46)
+    glow.add_color_stop_rgba(0, 0.20, 0.80, 0.27, 0.20)
+    glow.add_color_stop_rgba(1, 0.20, 0.80, 0.27, 0)
+    cr.set_source(glow)
+    cr.paint()
+    cr.restore()
+
+    line = max(0.6, size * 0.010)
+    rim = cairo.LinearGradient(inset, inset, inset + side * 0.6, inset + side)
+    rim.add_color_stop_rgba(0, 1, 1, 1, 0.65)
+    rim.add_color_stop_rgba(0.45, 1, 1, 1, 0.14)
+    rim.add_color_stop_rgba(1, 1, 1, 1, 0.34)
+    rounded_rect(cr, inset + line / 2, inset + line / 2, side - line, side - line, radius - line / 2)
+    cr.set_source(rim)
+    cr.set_line_width(line)
+    cr.stroke()
+    _ring(cr, size / 2, size * 0.262, size * 0.108, _TONES["ok"], 0.26)
+
+
+def paint_panel_icon(cr: cairo.Context, size: float, tone: str = "ok") -> None:
+    """Top bar icon: the bare ring, which stays legible at 22 px."""
+    width = size * 0.17
+    _ring(cr, size / 2, size * 0.43 - width / 2, width, _TONES.get(tone, _TONES["ok"]), 0.36)

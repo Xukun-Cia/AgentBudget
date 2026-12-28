@@ -1,17 +1,19 @@
-# Obsidian / Brass
+# Graphite glass
 
-AgentBudget 2.3 puts three figures on one card. A is the Antigravity Gemini weekly quota, C is the Cursor API quota, and G is the GPT weekly quota. Large monospaced numerals and a restrained brass percentage sign make the values readable at a glance. Small captions show each allowance's reset time. The Cursor Model pool is not shown.
+AgentBudget 2.5 is one sheet of frosted glass with a ring per tracked provider. The layout follows [GlassUsage](https://github.com/bubb4rd/GlassUsage), a macOS menu bar app: ring gauge on the left, a large countdown beside it, the exact reset time below. The footer capsule follows [AI Usage](https://github.com/burakgon/ai-usage-menubar). Everything is drawn in Cairo here; no code or artwork was copied.
 
-Each meter judges itself. Below its warning threshold the figure stays brass. At the warning threshold it turns amber, and at the critical threshold it turns cinnabar. Antigravity, Cursor API, and GPT keep separate thresholds. The top bar shows A, C, and G, and its icon uses the more severe of the three.
+**Reading order.** The ring and its figure show the remaining percent, under the title 剩余额度. The countdown is the largest text. Provider name, reset time, and used percent are quiet.
 
-The surface is warm graphite, with a soft brass light at the upper edge, a thin inset frame, and a rounded silhouette. The light variant uses warm porcelain with the same information hierarchy. There are no external font or asset downloads. A system CJK sans-serif keeps small labels legible; a local monospaced face stabilizes changing numbers.
+**Color.** Only the rings carry color: green, amber at the warning threshold, orange-red at the critical one. The track is the same hue at low opacity. Thresholds judge the used percent.
 
-Each meter has a continuous fill and quiet decade ticks. There is no expand control and no subscription-cycle block. Daily consumption does not appear anywhere.
+**Glass.** `backdrop.py` stacks the wallpaper and the windows below ours, so the card never photographs itself. `glass.py` shrinks, blurs, and tone-maps that picture: dark glass pulls bright areas down and light glass pulls dark areas up, which keeps text readable on any desktop. The blur is redone only when the picture changes. Without X11 the panel is a denser plain sheet.
 
-The canvas is 380 × 524. The close button has its own hover state. Every size setting scales the whole Cairo canvas consistently.
+**Size.** 360 wide. The height follows the number of tracked providers, and every size setting scales the whole canvas.
 
-The GNOME label is ` A 12%  ·  C 56%  ·  G 4%` (fictional values). Spacing and a stable width guide reduce movement during refreshes. A cached value keeps a tilde. Fonts and text color remain controlled by the desktop shell.
+**Mark.** The app icon is the card's own ring on a graphite glass tile. The top bar uses the bare ring, whose color follows the most severe tracked provider.
 
-The preview image uses deterministic fictional values from the render script. No real account data is used.
+The top bar label is ` C 56%  ·  A 12%  ·  G 4%` (fictional values), limited to tracked providers. A width guide keeps it from shifting. A cached value keeps a tilde.
 
-![Dark window](agentbudget-v2.3-preview.png)
+The preview uses fixed fictional values from `scripts/render_card_preview.py`.
+
+![Dark and light](agentbudget-v2.5-preview.png)

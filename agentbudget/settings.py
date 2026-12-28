@@ -3,17 +3,31 @@
 from __future__ import annotations
 
 import json
+import math
+import os
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Dict, Tuple
+from typing import Tuple
 
 CONFIG_DIR = Path.home() / ".config" / "agentbudget"
 CONFIG_PATH = CONFIG_DIR / "config.json"
 LEGACY_CONFIG_PATH = Path.home() / ".config" / "cursorbudget" / "config.json"
 
-# Logical design size. Three meters share one card: Antigravity, Cursor API, then GPT.
-BASE_W = 380
-BASE_H = 524
+
+@dataclass(frozen=True)
+class Provider:
+    key: str  # settings suffix and the name passed to status-json.js
+    letter: str  # top bar
+    name: str
+    kind: str
+
+
+# Display order for the window, the top bar, and the menus.
+PROVIDERS: Tuple[Provider, ...] = (
+    Provider("cursor", "C", "Cursor API", "周期额度"),
+    Provider("antigravity", "A", "Antigravity", "每周额度"),
+    Provider("gpt", "G", "GPT", "每周额度"),
+)
 
 DISPLAY_MODES = ("window", "panel")
 DISPLAY_MODE_LABELS = {
@@ -29,32 +43,8 @@ SIZE_PRESETS = {
 }
 
 THEME_PRESETS = {
-    "light": "暖瓷",
-    "dark": "曜石",
-}
-
-# paper, ink, ink_soft, rule, brass, cinnabar, amber
-ThemeColors = Tuple[Tuple[float, float, float], ...]
-
-THEMES: Dict[str, ThemeColors] = {
-    "light": (
-        (0.965, 0.956, 0.936),  # warm porcelain
-        (0.105, 0.100, 0.090),  # charcoal
-        (0.405, 0.390, 0.355),
-        (0.820, 0.800, 0.755),
-        (0.595, 0.435, 0.205),  # brass, within budget
-        (0.650, 0.255, 0.210),  # cinnabar, critical
-        (0.840, 0.480, 0.120),  # amber, warning
-    ),
-    "dark": (
-        (0.075, 0.073, 0.068),  # warm graphite
-        (0.945, 0.928, 0.890),
-        (0.625, 0.600, 0.545),
-        (0.235, 0.225, 0.205),
-        (0.805, 0.610, 0.305),
-        (0.825, 0.390, 0.320),
-        (0.960, 0.680, 0.220),
-    ),
+    "light": "浅色玻璃",
+    "dark": "深色玻璃",
 }
 
 DEFAULT_SIZE = "medium"
@@ -77,6 +67,9 @@ class Settings:
     theme: str = DEFAULT_THEME
     always_on_top: bool = True
     display_mode: str = DEFAULT_DISPLAY_MODE
+    cursor_tracked: bool = True
+    antigravity_tracked: bool = True
+    gpt_tracked: bool = True
     cursor_warning: float = DEFAULT_WARNING
     cursor_critical: float = DEFAULT_CRITICAL
     antigravity_warning: float = DEFAULT_WARNING
@@ -93,37 +86,33 @@ class Settings:
             self.display_mode = DEFAULT_DISPLAY_MODE
         self.ui_scale = max(SCALE_MIN, min(SCALE_MAX, float(self.ui_scale)))
         self.refresh_sec = max(REFRESH_MIN, min(REFRESH_MAX, float(self.refresh_sec)))
-        for warn_name, crit_name in (
-            ("cursor_warning", "cursor_critical"),
-            ("antigravity_warning", "antigravity_critical"),
-            ("gpt_warning", "gpt_critical"),
-        ):
-            warn = max(0.0, min(100.0, float(getattr(self, warn_name))))
-            crit = max(0.0, min(100.0, float(getattr(self, crit_name))))
-            if crit < warn:
-                crit = warn
-            setattr(self, warn_name, warn)
-            setattr(self, crit_name, crit)
+        for provider in PROVIDERS:
+            warn, crit = self.thresholds(provider.key)
+            warn = max(0.0, min(100.0, float(warn)))
+            crit = max(warn, min(100.0, float(crit)))
+            setattr(self, f"{provider.key}_warning", warn)
+            setattr(self, f"{provider.key}_critical", crit)
         return self
 
-    @property
-    def size_factor(self) -> float:
-        return SIZE_PRESETS[self.size_preset][0]
+    def thresholds(self, key: str) -> Tuple[float, float]:
+        return getattr(self, f"{key}_warning"), getattr(self, f"{key}_critical")
+
+    def is_tracked(self, key: str) -> bool:
+        return bool(getattr(self, f"{key}_tracked"))
+
+    def set_tracked(self, key: str, tracked: bool) -> None:
+        setattr(self, f"{key}_tracked", bool(tracked))
+
+    def tracked(self) -> Tuple[Provider, ...]:
+        return tuple(p for p in PROVIDERS if self.is_tracked(p.key))
 
     @property
     def pixel_scale(self) -> float:
-        return self.size_factor * self.ui_scale
-
-    def window_size(self, logical_height: int = BASE_H) -> Tuple[int, int]:
-        s = self.pixel_scale
-        return max(1, int(round(BASE_W * s))), max(1, int(round(logical_height * s)))
+        return SIZE_PRESETS[self.size_preset][0] * self.ui_scale
 
     @property
     def refresh_ms(self) -> int:
         return max(10_000, int(round(self.refresh_sec * 1000)))
-
-    def colors(self) -> ThemeColors:
-        return THEMES[self.theme]
 
 
 def _migrate_legacy_config() -> None:
@@ -143,9 +132,10 @@ def _migrate_legacy_config() -> None:
 
 def _num(data: dict, key: str, fallback: float) -> float:
     try:
-        return float(data[key]) if key in data else float(fallback)
+        value = float(data[key]) if key in data else float(fallback)
     except (TypeError, ValueError):
         return float(fallback)
+    return value if math.isfinite(value) else float(fallback)
 
 
 def settings_from_mapping(data: dict) -> Settings:
@@ -159,6 +149,9 @@ def settings_from_mapping(data: dict) -> Settings:
         theme=str(data.get("theme", DEFAULT_THEME)),
         always_on_top=bool(data.get("always_on_top", True)),
         display_mode=str(data.get("display_mode", DEFAULT_DISPLAY_MODE)),
+        cursor_tracked=bool(data.get("cursor_tracked", True)),
+        antigravity_tracked=bool(data.get("antigravity_tracked", True)),
+        gpt_tracked=bool(data.get("gpt_tracked", True)),
         cursor_warning=_num(data, "cursor_warning", legacy_warn),
         cursor_critical=_num(data, "cursor_critical", legacy_crit),
         antigravity_warning=_num(data, "antigravity_warning", _num(data, "grok_warning", legacy_warn)),
@@ -182,22 +175,25 @@ def load_settings() -> Settings:
         if not isinstance(data, dict):
             return Settings().clamp()
         return settings_from_mapping(data)
-    except (OSError, ValueError, TypeError, json.JSONDecodeError):
+    except (OSError, ValueError, TypeError):
         return Settings().clamp()
 
 
 def save_settings(settings: Settings) -> None:
+    """Replace the file in one step so a crash cannot leave half a config."""
     settings.clamp()
     CONFIG_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
     try:
         CONFIG_DIR.chmod(0o700)
     except OSError:
         pass
-    CONFIG_PATH.write_text(
+    pending = CONFIG_PATH.with_suffix(".json.tmp")
+    pending.write_text(
         json.dumps(asdict(settings), indent=2, ensure_ascii=False) + "\n",
         encoding="utf-8",
     )
     try:
-        CONFIG_PATH.chmod(0o600)
+        pending.chmod(0o600)
     except OSError:
         pass
+    os.replace(pending, CONFIG_PATH)

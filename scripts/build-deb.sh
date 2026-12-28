@@ -41,7 +41,8 @@ Version: ${VERSION}
 Section: utils
 Priority: optional
 Architecture: ${ARCH}
-Depends: python3 (>= 3.8), python3-gi, python3-gi-cairo, gir1.2-gtk-3.0, python3-cairo, nodejs
+Depends: python3 (>= 3.8), python3-gi, python3-gi-cairo, gir1.2-gtk-3.0, python3-cairo, python3-secretstorage, openssl, nodejs
+Recommends: gnome-shell-extension-appindicator
 Conflicts: cursorbudget
 Replaces: cursorbudget
 Maintainer: Xukun-Cia <noreply@users.noreply.github.com>
